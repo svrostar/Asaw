@@ -127,6 +127,26 @@ export default function App() {
     };
   }, [showToast]);
 
+  // Keep authStatus synced with server whenever the login dialog opens
+  useEffect(() => {
+    if (modal?.type !== 'login') return;
+    let active = true;
+    void fetch('/api/bracket')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: BracketApiPayload | null) => {
+        if (!active || !payload) return;
+        if (payload.authStatus === 'configured' || payload.authStatus === 'needs_setup') {
+          setAuthStatus(payload.authStatus);
+        }
+      })
+      .catch(() => {
+        // ignore transient refresh failure; handlePasswordLogin handles 409 state sync
+      });
+    return () => {
+      active = false;
+    };
+  }, [modal]);
+
   const persistBracket = useCallback(
     async (nextRaw: BracketData, successMessage = 'Perubahan tersimpan untuk semua pengunjung') => {
       if (!adminToken) {
@@ -245,16 +265,32 @@ export default function App() {
     const endpoint = authStatus === 'needs_setup' ? '/api/admin/setup' : '/api/admin/login';
     setAuthLoading(true);
     try {
-      const res = await fetch(endpoint, {
+      let res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: rawPassword }),
       });
-      const body = (await res.json().catch(() => ({}))) as {
+      let body = (await res.json().catch(() => ({}))) as {
         token?: string;
         authStatus?: 'configured' | 'needs_setup';
         error?: string;
       };
+
+      // If client thought setup was needed but another session/secret already configured it, retry login once
+      if (endpoint === '/api/admin/setup' && res.status === 409) {
+        setAuthStatus('configured');
+        res = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: rawPassword }),
+        });
+        body = (await res.json().catch(() => ({}))) as {
+          token?: string;
+          authStatus?: 'configured' | 'needs_setup';
+          error?: string;
+        };
+      }
+
       if (body.authStatus === 'configured' || body.authStatus === 'needs_setup') {
         setAuthStatus(body.authStatus);
       }

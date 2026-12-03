@@ -156,7 +156,7 @@ export function BracketModal({
     heading = authStatus === 'needs_setup' ? 'Buat Password Admin' : 'Login Admin';
     description =
       authStatus === 'needs_setup'
-        ? 'Masukkan password admin baru (misal svro201) untuk mengunci akses edit turnamen.'
+        ? 'Masukkan password admin untuk mengunci akses edit turnamen pertama kali.'
         : 'Masukkan password admin untuk mengedit jadwal, skor, dan pemenang.';
   } else if (modal.type === 'team') {
     heading = 'Edit Nama Tim';
@@ -248,7 +248,10 @@ export function BracketModal({
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     value={passwordVal}
-                    onChange={(e) => setPasswordVal(e.target.value)}
+                    onChange={(e) => {
+                      setPasswordVal(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
                     placeholder="Masukkan password admin"
                     className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-white/20 bg-[#0c0a1e] text-[#ecebff]"
                   />
