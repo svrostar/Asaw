@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "BracketState": {
+      "title": "BracketState",
+      "description": "Public 12-team tournament bracket state including club names, match winners, scores, BO formats, schedules, champion, and Discord invite link.",
+      "type": "object",
+      "properties": {
+        "tournamentTitle": {
+          "type": "string",
+          "description": "Display title of the tournament.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "discordUrl": {
+          "type": "string",
+          "description": "Optional public Discord invite URL.",
+          "maxLength": 300,
+          "pattern": "^(|https?://.+)$"
+        },
+        "teams": {
+          "type": "array",
+          "description": "Ordered list of 12 participating clubs with seed (1-12) and name."
+        },
+        "r12Winners": {
+          "type": "array",
+          "description": "6 winner seeds (or null) from Round of 12 matches M1-M6."
+        },
+        "r6Winners": {
+          "type": "array",
+          "description": "3 winner seeds (or null) from Round of 6 matches M7-M9."
+        },
+        "sfWinners": {
+          "type": "array",
+          "description": "2 winner seeds (or null) from Semifinals SF1-SF2."
+        },
+        "thirdWinners": {
+          "type": "array",
+          "description": "1 winner seed (or null) for third place match."
+        },
+        "llWinners": {
+          "type": "array",
+          "description": "1 winner seed (or null) for the L vs L wildcard match."
+        },
+        "fmts": {
+          "type": "object",
+          "description": "Map of match keys to match format strings (BO1, BO3, BO5, BO7)."
+        },
+        "scores": {
+          "type": "object",
+          "description": "Map of match keys to score strings such as 2-1."
+        },
+        "champion": {
+          "type": "number",
+          "description": "Winning seed (1-12) or null when undecided."
+        },
+        "schedules": {
+          "type": "object",
+          "description": "Match schedule strings keyed by stage (r12, r6, sf, final, third, ll)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who saved the update.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "tournamentTitle",
+        "discordUrl",
+        "teams",
+        "r12Winners",
+        "r6Winners",
+        "sfWinners",
+        "thirdWinners",
+        "llWinners",
+        "fmts",
+        "scores",
+        "champion",
+        "schedules",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin UID granted by the primary tournament owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the granted admin.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "description": "Short display label for the admin.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "grantedBy": {
+          "type": "string",
+          "description": "UID of the primary admin who created this grant.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": [
+        "uid",
+        "label",
+        "grantedBy",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/brackets/{bracketId}": {
+      "schema": {
+        "$ref": "#/entities/BracketState"
+      },
+      "description": "Public tournament bracket document (primary document ID: main) readable by all visitors and editable only by verified admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Delegated admin access registry managed solely by the primary admin."
+    }
+  }
+}

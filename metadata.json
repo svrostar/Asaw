@@ -1,0 +1,6 @@
+{
+  "name": "Bracket Turnamen 12 Besar",
+  "description": "Aplikasi bracket turnamen 12 besar interaktif dengan mode admin untuk mengatur nama tim, pemenang, skor, jadwal, dan link Discord yang tersimpan untuk semua pengunjung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
