@@ -34,7 +34,7 @@ service cloud.firestore {
     function isPasswordAdmin() {
       return isSignedIn()
         && request.auth.token.firebase.sign_in_provider == 'password'
-        && request.auth.token.email == 'admin@bracket-turnamen.local';
+        && request.auth.token.email == 'bracket-admin@turnamen12besar.local';
     }
 
     function isAdmin() {
@@ -56,7 +56,9 @@ service cloud.firestore {
         && s.sf is list && s.sf.size() == 2 && s.sf[0] is string && s.sf[0].size() <= 80
         && s.final is list && s.final.size() == 1 && s.final[0] is string && s.final[0].size() <= 80
         && s.third is list && s.third.size() == 1 && s.third[0] is string && s.third[0].size() <= 80
-        && s.ll is list && s.ll.size() == 1 && s.ll[0] is string && s.ll[0].size() <= 80;
+        && s.ll is list && s.ll.size() == 2
+        && s.ll[0] is string && s.ll[0].size() <= 80
+        && s.ll[1] is string && s.ll[1].size() <= 80;
     }
 
     function isValidBracket(data) {
@@ -113,7 +115,9 @@ service cloud.firestore {
         && data.r6Winners is list && data.r6Winners.size() == 3 && isValidSeedOrNull(data.r6Winners[0])
         && data.sfWinners is list && data.sfWinners.size() == 2 && isValidSeedOrNull(data.sfWinners[0])
         && data.thirdWinners is list && data.thirdWinners.size() == 1 && isValidSeedOrNull(data.thirdWinners[0])
-        && data.llWinners is list && data.llWinners.size() == 1 && isValidSeedOrNull(data.llWinners[0])
+        && data.llWinners is list && data.llWinners.size() == 2
+        && isValidSeedOrNull(data.llWinners[0])
+        && isValidSeedOrNull(data.llWinners[1])
         && data.fmts is map && data.fmts.keys().size() <= 20
         && data.scores is map && data.scores.keys().size() <= 20
         && isValidSeedOrNull(data.champion)
@@ -138,8 +142,18 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAdminLock(data) {
+      return data.keys().hasAll(['claimed', 'claimedBy', 'claimedAt'])
+        && data.keys().hasOnly(['claimed', 'claimedBy', 'claimedAt'])
+        && data.claimed is bool
+        && data.claimed == true
+        && isValidId(data.claimedBy)
+        && data.claimedBy == request.auth.uid
+        && data.claimedAt is timestamp
+        && data.claimedAt == request.time;
+    }
+
     // Public Tournament Bracket Document (no PII)
-    // Public visitors can read a specific bracket document (`main`) to see saved updates live.
     match /brackets/{bracketId} {
       allow get: if isValidId(bracketId);
       allow list: if false;
@@ -180,6 +194,19 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().grantedBy == existing().grantedBy;
       allow delete: if isPrimaryAdmin() && isValidId(adminUid);
+    }
+
+    // Non-PII One-Time Admin Lock State
+    match /config/{configId} {
+      allow get: if isValidId(configId) && configId == 'adminLock';
+      allow list: if false;
+      allow create: if isPasswordAdmin()
+        && isValidId(configId)
+        && configId == 'adminLock'
+        && !exists(/databases/$(database)/documents/config/adminLock)
+        && isValidAdminLock(incoming());
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

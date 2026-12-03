@@ -13,7 +13,16 @@ test('firestore.rules enforces verified primary admin and scoped password admin'
   assert.match(rulesContent, /request\.auth\.token\.email_verified\s*==\s*true/);
   assert.match(rulesContent, /azkasaluran@gmail\.com/);
   assert.match(rulesContent, /sign_in_provider\s*==\s*'password'/);
-  assert.match(rulesContent, /admin@bracket-turnamen\.local/);
+  assert.match(rulesContent, /bracket-admin@turnamen12besar\.local/);
+});
+
+test('firestore.rules validates 2-match L vs L and immutable one-time adminLock', () => {
+  assert.match(rulesContent, /data\.llWinners\.size\(\)\s*==\s*2/);
+  assert.match(rulesContent, /s\.ll\.size\(\)\s*==\s*2/);
+  assert.match(rulesContent, /match \/config\/\{configId\}/);
+  assert.match(rulesContent, /!exists\(\/databases\/\$\(database\)\/documents\/config\/adminLock\)/);
+  assert.match(rulesContent, /allow update:\s*if false;/);
+  assert.match(rulesContent, /allow delete:\s*if false;/);
 });
 
 test('firestore.rules blocks collection listing on /brackets and enforces strict schema keys', () => {

@@ -1,4 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
 import { Eye, LogIn, LogOut, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { BracketLines } from './components/BracketLines';
 import { BracketModal, type ActiveModal, type LoginResult } from './components/BracketModal';
@@ -7,6 +21,20 @@ import { CosmicBackground } from './components/CosmicBackground';
 import { DiscordBanner } from './components/DiscordBanner';
 import { MatchCard } from './components/MatchCard';
 import { OpeningScreen } from './components/OpeningScreen';
+import {
+  ADMIN_AUTH_EMAIL,
+  ADMIN_LOCK_DOC_ID,
+  ADMIN_LOCK_PATH,
+  auth,
+  BRACKET_COLLECTION,
+  BRACKET_DOC_ID,
+  BRACKET_PATH,
+  CONFIG_COLLECTION,
+  db,
+  handleFirestoreError,
+  isUserAuthorizedAdmin,
+  OperationType,
+} from './firebase/client';
 import {
   countCompletedMatches,
   createInitialBracketState,
@@ -26,10 +54,12 @@ import {
 const ZOOM_STORAGE_KEY = 'asaw_zoom_v3';
 const ZOOM_OPTIONS = [20, 30, 40, 50, 60, 70, 80, 90, 100, 115, 130, 140];
 
-interface BracketApiPayload {
-  bracket?: unknown;
-  authStatus?: 'configured' | 'needs_setup';
-  error?: string;
+function getFirebaseAuthCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return '';
 }
 
 export default function App() {
@@ -45,13 +75,13 @@ export default function App() {
 
   const [data, setData] = useState<BracketData>(() => createInitialBracketState());
   const [authStatus, setAuthStatus] = useState<'configured' | 'needs_setup'>('configured');
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [authLoading, setAuthLoading] = useState(false);
   const [modal, setModal] = useState<ActiveModal>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const isAdmin = Boolean(adminToken);
+  const isAdmin = isUserAuthorizedAdmin(currentUser);
 
   const [fitOn, setFitOn] = useState<boolean>(() => {
     try {
@@ -88,110 +118,98 @@ export default function App() {
     }, 2800);
   }, []);
 
-  // Load initial state from Express server + subscribe to live SSE updates
-  useEffect(() => {
-    let active = true;
-    const applyPayload = (payload: BracketApiPayload) => {
-      if (!active || !payload) return;
-      if (payload.bracket) {
-        setData(normalizeBracketData(payload.bracket));
-      }
-      if (payload.authStatus === 'configured' || payload.authStatus === 'needs_setup') {
-        setAuthStatus(payload.authStatus);
-      }
-    };
-
-    void fetch('/api/bracket')
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((payload: BracketApiPayload) => applyPayload(payload))
-      .catch(() => {
-        if (active) showToast('Gagal memuat data terbaru dari server. Menampilkan data default.');
-      });
-
-    let es: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      es = new EventSource('/api/bracket/stream');
-      es.onmessage = (event) => {
-        try {
-          const payload = JSON.parse(event.data) as BracketApiPayload;
-          applyPayload(payload);
-        } catch {
-          // ignore malformed event payload
-        }
-      };
+  const refreshAuthLockStatus = useCallback(async () => {
+    try {
+      const snap = await getDocFromServer(doc(db, CONFIG_COLLECTION, ADMIN_LOCK_DOC_ID));
+      setAuthStatus(snap.exists() ? 'configured' : 'needs_setup');
+    } catch {
+      // keep current state on transient network failure
     }
+  }, []);
 
-    return () => {
-      active = false;
-      es?.close();
-    };
-  }, [showToast]);
-
-  // Keep authStatus synced with server whenever the login dialog opens
+  // Track Firebase Auth session
   useEffect(() => {
-    if (modal?.type !== 'login') return;
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Subscribe live to Firestore bracket state + check admin lock status
+  useEffect(() => {
     let active = true;
-    void fetch('/api/bracket')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((payload: BracketApiPayload | null) => {
-        if (!active || !payload) return;
-        if (payload.authStatus === 'configured' || payload.authStatus === 'needs_setup') {
-          setAuthStatus(payload.authStatus);
+    void refreshAuthLockStatus();
+
+    const bracketRefDoc = doc(db, BRACKET_COLLECTION, BRACKET_DOC_ID);
+    const unsubscribe = onSnapshot(
+      bracketRefDoc,
+      (snapshot) => {
+        if (!active) return;
+        if (snapshot.exists()) {
+          setData(normalizeBracketData(snapshot.data()));
         }
-      })
-      .catch(() => {
-        // ignore transient refresh failure; handlePasswordLogin handles 409 state sync
-      });
+      },
+      (error) => {
+        if (active) {
+          showToast('Gagal memuat data terbaru dari Firestore.');
+        }
+        handleFirestoreError(error, OperationType.GET, BRACKET_PATH);
+      }
+    );
+
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, [modal]);
+  }, [refreshAuthLockStatus, showToast]);
+
+  // Keep admin lock status synced whenever login modal opens
+  useEffect(() => {
+    if (modal?.type === 'login') {
+      void refreshAuthLockStatus();
+    }
+  }, [modal, refreshAuthLockStatus]);
 
   const persistBracket = useCallback(
     async (nextRaw: BracketData, successMessage = 'Perubahan tersimpan untuk semua pengunjung') => {
-      if (!adminToken) {
+      const user = auth.currentUser;
+      if (!isUserAuthorizedAdmin(user) || !user) {
         showToast('Silakan masuk sebagai admin terlebih dahulu.');
         setModal({ type: 'login' });
         return;
       }
+
       const cleanPayload = normalizeBracketData(nextRaw);
       const prevData = data;
       setData(cleanPayload);
       setSaving(true);
       try {
-        const res = await fetch('/api/bracket', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${adminToken}`,
-          },
-          body: JSON.stringify({ bracket: cleanPayload }),
+        await setDoc(doc(db, BRACKET_COLLECTION, BRACKET_DOC_ID), {
+          tournamentTitle: cleanPayload.tournamentTitle,
+          discordUrl: cleanPayload.discordUrl,
+          teams: cleanPayload.teams.map((t) => ({ seed: t.seed, name: t.name })),
+          r12Winners: cleanPayload.r12Winners,
+          r6Winners: cleanPayload.r6Winners,
+          sfWinners: cleanPayload.sfWinners,
+          thirdWinners: cleanPayload.thirdWinners,
+          llWinners: cleanPayload.llWinners,
+          fmts: cleanPayload.fmts,
+          scores: cleanPayload.scores,
+          champion: cleanPayload.champion,
+          schedules: cleanPayload.schedules,
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
         });
-        const body = (await res.json().catch(() => ({}))) as BracketApiPayload;
-        if (res.status === 401) {
-          setData(prevData);
-          setAdminToken(null);
-          setModal({ type: 'login' });
-          showToast('Sesi admin berakhir. Silakan masukkan password kembali.');
-          return;
-        }
-        if (!res.ok) {
-          setData(prevData);
-          showToast(body.error || 'Gagal menyimpan ke server. Silakan coba lagi.');
-          return;
-        }
-        if (body.bracket) {
-          setData(normalizeBracketData(body.bracket));
-        }
         showToast(successMessage);
-      } catch {
+      } catch (error) {
         setData(prevData);
-        showToast('Koneksi server bermasalah. Perubahan belum tersimpan.');
+        showToast('Gagal menyimpan perubahan ke server. Periksa koneksi atau izin admin.');
+        handleFirestoreError(error, OperationType.WRITE, BRACKET_PATH);
       } finally {
         setSaving(false);
       }
     },
-    [adminToken, data, showToast]
+    [data, showToast]
   );
 
   // Zoom computation
@@ -261,62 +279,90 @@ export default function App() {
     };
   }, [fitOn, showOpening, updateZoom, zoom]);
 
+  const ensureAdminLockClaimed = async (user: User) => {
+    const lockRef = doc(db, CONFIG_COLLECTION, ADMIN_LOCK_DOC_ID);
+    try {
+      const snap = await getDocFromServer(lockRef);
+      if (!snap.exists()) {
+        await setDoc(lockRef, {
+          claimed: true,
+          claimedBy: user.uid,
+          claimedAt: serverTimestamp(),
+        });
+      }
+      setAuthStatus('configured');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!msg.includes('Missing or insufficient permissions')) {
+        handleFirestoreError(error, OperationType.WRITE, ADMIN_LOCK_PATH);
+      }
+    }
+  };
+
   const handlePasswordLogin = async (rawPassword: string): Promise<LoginResult> => {
-    const endpoint = authStatus === 'needs_setup' ? '/api/admin/setup' : '/api/admin/login';
     setAuthLoading(true);
     try {
-      let res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: rawPassword }),
-      });
-      let body = (await res.json().catch(() => ({}))) as {
-        token?: string;
-        authStatus?: 'configured' | 'needs_setup';
-        error?: string;
-      };
-
-      // If client thought setup was needed but another session/secret already configured it, retry login once
-      if (endpoint === '/api/admin/setup' && res.status === 409) {
-        setAuthStatus('configured');
-        res = await fetch('/api/admin/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: rawPassword }),
-        });
-        body = (await res.json().catch(() => ({}))) as {
-          token?: string;
-          authStatus?: 'configured' | 'needs_setup';
-          error?: string;
-        };
+      let signedInUser: User;
+      if (authStatus === 'needs_setup') {
+        try {
+          const cred = await createUserWithEmailAndPassword(auth, ADMIN_AUTH_EMAIL, rawPassword);
+          signedInUser = cred.user;
+        } catch (err) {
+          if (getFirebaseAuthCode(err) === 'auth/email-already-in-use') {
+            setAuthStatus('configured');
+            const cred = await signInWithEmailAndPassword(auth, ADMIN_AUTH_EMAIL, rawPassword);
+            signedInUser = cred.user;
+          } else {
+            throw err;
+          }
+        }
+        await ensureAdminLockClaimed(signedInUser);
+      } else {
+        const cred = await signInWithEmailAndPassword(auth, ADMIN_AUTH_EMAIL, rawPassword);
+        signedInUser = cred.user;
       }
 
-      if (body.authStatus === 'configured' || body.authStatus === 'needs_setup') {
-        setAuthStatus(body.authStatus);
-      }
-      if (!res.ok || !body.token) {
-        return {
-          status: 'error',
-          message: body.error || 'Gagal masuk. Periksa password Anda.',
-        };
-      }
-      setAdminToken(body.token);
+      setCurrentUser(signedInUser);
       setAuthStatus('configured');
       setShowOpening(false);
       showToast('Mode Admin Aktif');
       return { status: 'success' };
-    } catch {
+    } catch (error) {
+      const code = getFirebaseAuthCode(error);
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        return { status: 'error', message: 'Password salah. Silakan coba lagi.' };
+      }
+      if (code === 'auth/weak-password') {
+        return { status: 'error', message: 'Password minimal 6 karakter.' };
+      }
+      if (code === 'auth/too-many-requests') {
+        return {
+          status: 'error',
+          message: 'Terlalu banyak percobaan salah. Tunggu sebentar lalu coba lagi.',
+        };
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          status: 'error',
+          message: 'Login password belum diaktifkan di Firebase Auth Console.',
+        };
+      }
       return {
         status: 'error',
-        message: 'Tidak dapat terhubung ke server. Coba lagi.',
+        message: 'Tidak dapat terhubung ke layanan login. Coba lagi.',
       };
     } finally {
       setAuthLoading(false);
     }
   };
 
-  const handleLogout = () => {
-    setAdminToken(null);
+  const handleLogout = async () => {
+    await signOut(auth);
+    setCurrentUser(null);
     setModal(null);
     showToast('Keluar dari Mode Admin');
   };
@@ -428,7 +474,7 @@ export default function App() {
                   <>
                     <button
                       type="button"
-                      onClick={handleLogout}
+                      onClick={() => void handleLogout()}
                       className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-[#ecebff] cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
@@ -655,7 +701,10 @@ export default function App() {
           return null;
         }}
         onConfirmReset={() => {
-          void persistBracket(createInitialBracketState(), 'Bracket berhasil direset ke pengaturan awal.');
+          void persistBracket(
+            createInitialBracketState(),
+            'Bracket berhasil direset ke pengaturan awal.'
+          );
         }}
       />
 

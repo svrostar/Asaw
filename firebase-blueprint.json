@@ -39,7 +39,7 @@
         },
         "llWinners": {
           "type": "array",
-          "description": "1 winner seed (or null) for the L vs L wildcard match."
+          "description": "2 winner seeds (or null) for the 3-loser L vs L matches (L VS L 1 and L VS L 2)."
         },
         "fmts": {
           "type": "object",
@@ -124,6 +124,34 @@
         "grantedBy",
         "createdAt"
       ]
+    },
+    "AdminLock": {
+      "title": "AdminLock",
+      "description": "Non-PII lock state indicating whether the first-run tournament admin password has been claimed.",
+      "type": "object",
+      "properties": {
+        "claimed": {
+          "type": "boolean",
+          "description": "Always true once claimed."
+        },
+        "claimedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who claimed the lock.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the lock was created."
+        }
+      },
+      "required": [
+        "claimed",
+        "claimedBy",
+        "claimedAt"
+      ]
     }
   },
   "firestore": {
@@ -138,6 +166,12 @@
         "$ref": "#/entities/AdminUser"
       },
       "description": "Delegated admin access registry managed solely by the primary admin."
+    },
+    "/config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/AdminLock"
+      },
+      "description": "Publicly readable non-PII admin lock marker (document ID: adminLock), writable once on initial setup."
     }
   }
 }

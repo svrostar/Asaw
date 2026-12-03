@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, type User } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -8,12 +8,24 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 export const PRIMARY_ADMIN_EMAIL = 'azkasaluran@gmail.com';
-export const ADMIN_AUTH_EMAIL = 'admin@bracket-turnamen.local';
-export const ADMIN_PASSCODE = 'svro201';
+export const ADMIN_AUTH_EMAIL = 'bracket-admin@turnamen12besar.local';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const BRACKET_COLLECTION = 'brackets';
 export const BRACKET_DOC_ID = 'main';
 export const BRACKET_PATH = `${BRACKET_COLLECTION}/${BRACKET_DOC_ID}`;
+export const CONFIG_COLLECTION = 'config';
+export const ADMIN_LOCK_DOC_ID = 'adminLock';
+export const ADMIN_LOCK_PATH = `${CONFIG_COLLECTION}/${ADMIN_LOCK_DOC_ID}`;
+
+export function isUserAuthorizedAdmin(user: User | null): boolean {
+  if (!user) return false;
+  const email = (user.email || '').toLowerCase();
+  if (email === PRIMARY_ADMIN_EMAIL.toLowerCase() && user.emailVerified) {
+    return true;
+  }
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+  return hasPasswordProvider && email === ADMIN_AUTH_EMAIL;
+}
 
 export enum OperationType {
   CREATE = 'create',

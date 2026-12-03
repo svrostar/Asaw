@@ -92,8 +92,8 @@ export function BracketModal({
       setErrorMsg('Password wajib diisi.');
       return;
     }
-    if (trimmed.length < 4) {
-      setErrorMsg('Password minimal 4 karakter.');
+    if (trimmed.length < 6) {
+      setErrorMsg('Password minimal 6 karakter.');
       return;
     }
 
