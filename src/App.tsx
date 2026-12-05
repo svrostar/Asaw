@@ -19,8 +19,11 @@ import { BracketModal, type ActiveModal, type LoginResult } from './components/B
 import { ChampionCard } from './components/ChampionCard';
 import { CosmicBackground } from './components/CosmicBackground';
 import { DiscordBanner } from './components/DiscordBanner';
+import { LivePreviewDock } from './components/LivePreviewDock';
+import { LiveStreamModal } from './components/LiveStreamModal';
 import { MatchCard } from './components/MatchCard';
 import { OpeningScreen } from './components/OpeningScreen';
+import { useMatchScreenShare } from './hooks/useMatchScreenShare';
 import {
   ADMIN_AUTH_EMAIL,
   ADMIN_LOCK_DOC_ID,
@@ -49,6 +52,7 @@ import {
   updateMatchScore,
   updateTeamName,
   type BracketData,
+  type ScheduleStageKey,
 } from './utils/bracketRules';
 
 const ZOOM_STORAGE_KEY = 'asaw_zoom_v3';
@@ -78,6 +82,11 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [authLoading, setAuthLoading] = useState(false);
   const [modal, setModal] = useState<ActiveModal>(null);
+  const [liveModalMatch, setLiveModalMatch] = useState<{
+    stage: ScheduleStageKey;
+    index: number;
+    slots: number[];
+  } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -117,6 +126,24 @@ export default function App() {
       setToastMsg(null);
     }, 2800);
   }, []);
+
+  const {
+    streams,
+    localStreams,
+    remoteStreams,
+    viewerConnStatus,
+    viewerCounts,
+    startScreenShare,
+    stopScreenShare,
+    stopAllScreenShares,
+  } = useMatchScreenShare({
+    isAdmin,
+    user: currentUser,
+    onToast: showToast,
+  });
+
+  const liveCount = Object.values(streams).filter((s) => s.isLive).length;
+  const hasLiveStreams = liveCount > 0 || Object.keys(localStreams).length > 0;
 
   const refreshAuthLockStatus = useCallback(async () => {
     try {
@@ -224,13 +251,14 @@ export default function App() {
     const h = Math.max(st.offsetHeight, st.scrollHeight, 650);
     const w = Math.max(br.scrollWidth, 1581);
     const top = sc.getBoundingClientRect().top + window.scrollY;
-    const availH = Math.max(240, window.innerHeight - top - 56);
+    const reserveBottom = hasLiveStreams ? 225 : 56;
+    const availH = Math.max(240, window.innerHeight - top - reserveBottom);
     const availW = Math.max(280, sc.clientWidth - 20);
     const computed = Math.floor(
       Math.max(20, Math.min(140, (availW / w) * 100, (availH / h) * 100))
     );
     return computed;
-  }, []);
+  }, [hasLiveStreams]);
 
   const updateZoom = useCallback(
     (target: number) => {
@@ -248,7 +276,8 @@ export default function App() {
       if (st && sc && br) {
         (st.style as CSSStyleDeclaration & { zoom: string }).zoom = String(nextZoom / 100);
         const top = sc.getBoundingClientRect().top + window.scrollY;
-        const availH = Math.max(0, window.innerHeight - top - 60);
+        const reserveBottom = hasLiveStreams ? 230 : 60;
+        const availH = Math.max(0, window.innerHeight - top - reserveBottom);
         br.style.minHeight = `${availH / (nextZoom / 100)}px`;
       }
 
@@ -259,7 +288,7 @@ export default function App() {
         // ignore storage failure
       }
     },
-    [applyFitZoom, showOpening]
+    [applyFitZoom, hasLiveStreams, showOpening]
   );
 
   useEffect(() => {
@@ -361,6 +390,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    await stopAllScreenShares();
     await signOut(auth);
     setCurrentUser(null);
     setModal(null);
@@ -369,6 +399,11 @@ export default function App() {
 
   const completedMatches = countCompletedMatches(data);
   const progressPct = (completedMatches / TOTAL_TOURNAMENT_MATCHES) * 100;
+  const liveSignature = Object.entries(streams)
+    .filter(([, s]) => s.isLive)
+    .map(([k]) => k)
+    .sort()
+    .join(',');
 
   return (
     <div className="min-h-screen relative text-[#ecebff]">
@@ -378,6 +413,7 @@ export default function App() {
         <OpeningScreen
           data={data}
           isAdmin={isAdmin}
+          liveCount={liveCount}
           onEnterBracket={() => setShowOpening(false)}
           onOpenAdminLogin={() => setModal({ type: 'login' })}
         />
@@ -514,7 +550,12 @@ export default function App() {
             <main ref={scrollRef} className="overflow-x-auto pt-4 px-2 pb-6 snap-x">
               <div ref={stageRef} id="stage">
                 <div ref={bracketRef} id="bracket" className="bracket-grid">
-                  <BracketLines bracketRef={bracketRef} data={data} zoom={zoom} />
+                  <BracketLines
+                    bracketRef={bracketRef}
+                    data={data}
+                    zoom={zoom}
+                    liveSignature={liveSignature}
+                  />
 
                   {STAGES_META.map((stage, stageIdx) => {
                     const bodyPaddingClass =
@@ -562,49 +603,61 @@ export default function App() {
                         </div>
 
                         <div className={`flex-1 flex flex-col gap-3.5 ${bodyPaddingClass}`}>
-                          {STAGE_PAIRINGS[stage.key].map((pair, idx) => (
-                            <MatchCard
-                              key={`${stage.key}-${idx}`}
-                              data={data}
-                              stage={stage.key}
-                              index={idx}
-                              slots={pair}
-                              isAdmin={isAdmin}
-                              onPickWinner={(s, i, seed) => {
-                                void persistBracket(toggleMatchWinner(data, s, i, seed));
-                              }}
-                              onEditTeam={(seed) => {
-                                const t = data.teams.find((x) => x.seed === seed);
-                                if (t) setModal({ type: 'team', seed, currentName: t.name });
-                              }}
-                              onEditFormat={(s, i) => {
-                                setModal({
-                                  type: 'fmt',
-                                  stage: s,
-                                  index: i,
-                                  currentFmt: data.fmts[`${s}-${i}`] || 'BO1',
-                                });
-                              }}
-                              onEditScore={(s, i) => {
-                                setModal({
-                                  type: 'score',
-                                  stage: s,
-                                  index: i,
-                                  currentFmt: data.fmts[`${s}-${i}`] || 'BO1',
-                                  currentScore: data.scores[`${s}-${i}`] || '',
-                                });
-                              }}
-                              onEditSchedule={(s, i, title) => {
-                                setModal({
-                                  type: 'sch',
-                                  stage: s,
-                                  index: i,
-                                  title,
-                                  currentSchedule: data.schedules[s]?.[i] || '',
-                                });
-                              }}
-                            />
-                          ))}
+                          {STAGE_PAIRINGS[stage.key].map((pair, idx) => {
+                            const matchKey = `${stage.key}-${idx}`;
+                            return (
+                              <MatchCard
+                                key={matchKey}
+                                data={data}
+                                stage={stage.key}
+                                index={idx}
+                                slots={pair}
+                                isAdmin={isAdmin}
+                                streamState={streams[matchKey]}
+                                localStream={localStreams[matchKey] || null}
+                                viewerCount={viewerCounts[matchKey] || 0}
+                                onOpenStream={(s, i, sl) =>
+                                  setLiveModalMatch({ stage: s, index: i, slots: sl })
+                                }
+                                onStopShare={(k) => {
+                                  void stopScreenShare(k);
+                                }}
+                                onPickWinner={(s, i, seed) => {
+                                  void persistBracket(toggleMatchWinner(data, s, i, seed));
+                                }}
+                                onEditTeam={(seed) => {
+                                  const t = data.teams.find((x) => x.seed === seed);
+                                  if (t) setModal({ type: 'team', seed, currentName: t.name });
+                                }}
+                                onEditFormat={(s, i) => {
+                                  setModal({
+                                    type: 'fmt',
+                                    stage: s,
+                                    index: i,
+                                    currentFmt: data.fmts[`${s}-${i}`] || 'BO1',
+                                  });
+                                }}
+                                onEditScore={(s, i) => {
+                                  setModal({
+                                    type: 'score',
+                                    stage: s,
+                                    index: i,
+                                    currentFmt: data.fmts[`${s}-${i}`] || 'BO1',
+                                    currentScore: data.scores[`${s}-${i}`] || '',
+                                  });
+                                }}
+                                onEditSchedule={(s, i, title) => {
+                                  setModal({
+                                    type: 'sch',
+                                    stage: s,
+                                    index: i,
+                                    title,
+                                    currentSchedule: data.schedules[s]?.[i] || '',
+                                  });
+                                }}
+                              />
+                            );
+                          })}
                         </div>
 
                         {llMatchProps && (
@@ -614,6 +667,15 @@ export default function App() {
                             index={llMatchProps.index}
                             slots={llMatchProps.slots}
                             isAdmin={isAdmin}
+                            streamState={streams[`ll-${llMatchProps.index}`]}
+                            localStream={localStreams[`ll-${llMatchProps.index}`] || null}
+                            viewerCount={viewerCounts[`ll-${llMatchProps.index}`] || 0}
+                            onOpenStream={(s, i, sl) =>
+                              setLiveModalMatch({ stage: s, index: i, slots: sl })
+                            }
+                            onStopShare={(k) => {
+                              void stopScreenShare(k);
+                            }}
                             customStyle={{ '--c': '#fb7185', marginTop: 28 } as React.CSSProperties}
                             onPickWinner={(s, i, seed) => {
                               void persistBracket(toggleMatchWinner(data, s, i, seed));
@@ -658,6 +720,21 @@ export default function App() {
                 </div>
               </div>
             </main>
+
+            <LivePreviewDock
+              data={data}
+              streams={streams}
+              localStreams={localStreams}
+              remoteStreams={remoteStreams}
+              viewerCounts={viewerCounts}
+              isAdmin={isAdmin}
+              onExpandStream={(s, i, sl) =>
+                setLiveModalMatch({ stage: s, index: i, slots: sl })
+              }
+              onStopShare={(k) => {
+                void stopScreenShare(k);
+              }}
+            />
           </div>
         </>
       )}
@@ -707,6 +784,39 @@ export default function App() {
           );
         }}
       />
+
+      {liveModalMatch && (
+        <LiveStreamModal
+          open={Boolean(liveModalMatch)}
+          matchStage={liveModalMatch.stage}
+          matchIndex={liveModalMatch.index}
+          slots={liveModalMatch.slots}
+          data={data}
+          streamState={
+            streams[`${liveModalMatch.stage}-${liveModalMatch.index}`] || {
+              matchKey: `${liveModalMatch.stage}-${liveModalMatch.index}`,
+              sessionId: '',
+              isLive: false,
+              previewImage: '',
+              qualityLabel: '1080p 60fps',
+              hostUid: '',
+            }
+          }
+          localStream={localStreams[`${liveModalMatch.stage}-${liveModalMatch.index}`] || null}
+          remoteStream={remoteStreams[`${liveModalMatch.stage}-${liveModalMatch.index}`] || null}
+          connStatus={
+            viewerConnStatus[`${liveModalMatch.stage}-${liveModalMatch.index}`] ||
+            (localStreams[`${liveModalMatch.stage}-${liveModalMatch.index}`] ? 'connected' : 'connecting')
+          }
+          viewerCount={viewerCounts[`${liveModalMatch.stage}-${liveModalMatch.index}`] || 0}
+          isAdmin={isAdmin}
+          onStartShare={startScreenShare}
+          onStopShare={(k) => {
+            void stopScreenShare(k);
+          }}
+          onClose={() => setLiveModalMatch(null)}
+        />
+      )}
 
       <div
         role="status"

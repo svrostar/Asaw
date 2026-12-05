@@ -16,6 +16,7 @@ export const BRACKET_PATH = `${BRACKET_COLLECTION}/${BRACKET_DOC_ID}`;
 export const CONFIG_COLLECTION = 'config';
 export const ADMIN_LOCK_DOC_ID = 'adminLock';
 export const ADMIN_LOCK_PATH = `${CONFIG_COLLECTION}/${ADMIN_LOCK_DOC_ID}`;
+export const MATCH_STREAMS_COLLECTION = 'matchStreams';
 
 export function isUserAuthorizedAdmin(user: User | null): boolean {
   if (!user) return false;

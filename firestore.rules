@@ -153,6 +153,83 @@ service cloud.firestore {
         && data.claimedAt == request.time;
     }
 
+    function isValidMatchStream(data, matchKey) {
+      return data.keys().hasAll([
+          'matchKey',
+          'sessionId',
+          'isLive',
+          'previewImage',
+          'qualityLabel',
+          'hostUid',
+          'startedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'matchKey',
+          'sessionId',
+          'isLive',
+          'previewImage',
+          'qualityLabel',
+          'hostUid',
+          'startedAt',
+          'updatedAt'
+        ])
+        && data.matchKey is string
+        && data.matchKey == matchKey
+        && data.matchKey.size() <= 20
+        && data.matchKey.matches('^(r12-[0-5]|r6-[0-2]|sf-[0-1]|ll-[0-1]|final-0)$')
+        && data.sessionId is string
+        && data.sessionId.size() <= 128
+        && data.isLive is bool
+        && data.previewImage is string
+        && data.previewImage.size() <= 150000
+        && data.previewImage.matches('^(|data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$')
+        && data.qualityLabel is string
+        && data.qualityLabel.size() <= 24
+        && data.qualityLabel in ['1080p 60fps', '720p 60fps', '720p 30fps']
+        && isValidId(data.hostUid)
+        && data.hostUid == request.auth.uid
+        && data.startedAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPeerSignal(data) {
+      return data.keys().hasAll([
+          'sessionId',
+          'status',
+          'offerSdp',
+          'answerSdp',
+          'hostCandidates',
+          'viewerCandidates',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId',
+          'status',
+          'offerSdp',
+          'answerSdp',
+          'hostCandidates',
+          'viewerCandidates',
+          'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && data.status is string
+        && data.status in ['waiting', 'offered', 'connected']
+        && data.offerSdp is string
+        && data.offerSdp.size() <= 24000
+        && data.answerSdp is string
+        && data.answerSdp.size() <= 24000
+        && data.hostCandidates is list
+        && data.hostCandidates.size() <= 30
+        && (data.hostCandidates.size() == 0 || (data.hostCandidates[0] is string && data.hostCandidates[0].size() <= 1200))
+        && data.viewerCandidates is list
+        && data.viewerCandidates.size() <= 30
+        && (data.viewerCandidates.size() == 0 || (data.viewerCandidates[0] is string && data.viewerCandidates[0].size() <= 1200))
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     // Public Tournament Bracket Document (no PII)
     match /brackets/{bracketId} {
       allow get: if isValidId(bracketId);
@@ -207,6 +284,54 @@ service cloud.firestore {
         && isValidAdminLock(incoming());
       allow update: if false;
       allow delete: if false;
+    }
+
+    // Live Per-Match Screen Share State (Public single-doc read, Admin-only write)
+    match /matchStreams/{matchKey} {
+      allow get: if isValidId(matchKey);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(matchKey) && isValidMatchStream(incoming(), matchKey);
+      allow update: if isAdmin()
+        && isValidId(matchKey)
+        && isValidMatchStream(incoming(), matchKey)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'matchKey',
+          'sessionId',
+          'isLive',
+          'previewImage',
+          'qualityLabel',
+          'hostUid',
+          'startedAt',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(matchKey);
+
+      // WebRTC Signaling per Viewer (Master Gate checks live parent stream)
+      match /peers/{viewerId} {
+        allow get: if isValidId(matchKey) && isValidId(viewerId);
+        allow list: if isAdmin();
+        allow create: if isValidId(matchKey)
+          && isValidId(viewerId)
+          && isValidPeerSignal(incoming())
+          && incoming().status == 'waiting'
+          && incoming().offerSdp == ''
+          && incoming().answerSdp == ''
+          && incoming().hostCandidates.size() == 0
+          && exists(/databases/$(database)/documents/matchStreams/$(matchKey))
+          && get(/databases/$(database)/documents/matchStreams/$(matchKey)).data.isLive == true
+          && incoming().sessionId == get(/databases/$(database)/documents/matchStreams/$(matchKey)).data.sessionId;
+        allow update: if isValidId(matchKey)
+          && isValidId(viewerId)
+          && isValidPeerSignal(incoming())
+          && incoming().sessionId == existing().sessionId
+          && exists(/databases/$(database)/documents/matchStreams/$(matchKey))
+          && get(/databases/$(database)/documents/matchStreams/$(matchKey)).data.isLive == true
+          && (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['offerSdp', 'hostCandidates', 'status', 'updatedAt']))
+            || incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'viewerCandidates', 'status', 'updatedAt'])
+          );
+        allow delete: if isAdmin() && isValidId(matchKey) && isValidId(viewerId);
+      }
     }
   }
 }

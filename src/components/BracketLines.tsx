@@ -11,6 +11,7 @@ interface BracketLinesProps {
   bracketRef: RefObject<HTMLDivElement | null>;
   data: BracketData;
   zoom: number;
+  liveSignature?: string;
 }
 
 interface PathsState {
@@ -20,7 +21,7 @@ interface PathsState {
   active: string;
 }
 
-export function BracketLines({ bracketRef, data, zoom }: BracketLinesProps) {
+export function BracketLines({ bracketRef, data, zoom, liveSignature = '' }: BracketLinesProps) {
   const [paths, setPaths] = useState<PathsState>({
     width: 0,
     height: 0,
@@ -130,7 +131,7 @@ export function BracketLines({ bracketRef, data, zoom }: BracketLinesProps) {
       observer.disconnect();
       window.removeEventListener('resize', computeLines);
     };
-  }, [bracketRef, computeLines, zoom]);
+  }, [bracketRef, computeLines, zoom, liveSignature]);
 
   if (paths.width <= 0 || paths.height <= 0) return null;
 

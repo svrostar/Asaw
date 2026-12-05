@@ -25,6 +25,16 @@ test('firestore.rules validates 2-match L vs L and immutable one-time adminLock'
   assert.match(rulesContent, /allow delete:\s*if false;/);
 });
 
+test('firestore.rules secures matchStreams and enforces Master Gate on WebRTC peers', () => {
+  assert.match(rulesContent, /match \/matchStreams\/\{matchKey\}/);
+  assert.match(rulesContent, /isValidMatchStream\(incoming\(\), matchKey\)/);
+  assert.match(rulesContent, /data\.previewImage\.matches\('\^\(\|data:image\/\(jpeg\|webp\|png\);base64,\[A-Za-z0-9\+\/=\]\+\)\$'\)/);
+  assert.match(rulesContent, /data\.qualityLabel in \['1080p 60fps', '720p 60fps', '720p 30fps'\]/);
+  assert.match(rulesContent, /match \/peers\/\{viewerId\}/);
+  assert.match(rulesContent, /get\(\/databases\/\$\(database\)\/documents\/matchStreams\/\$\(matchKey\)\)\.data\.isLive == true/);
+  assert.match(rulesContent, /allow list:\s*if isAdmin\(\);/);
+});
+
 test('firestore.rules blocks collection listing on /brackets and enforces strict schema keys', () => {
   assert.match(rulesContent, /allow list:\s*if false;/);
   assert.match(rulesContent, /data\.keys\(\)\.hasAll\(/);

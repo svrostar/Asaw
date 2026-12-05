@@ -152,6 +152,117 @@
         "claimedBy",
         "claimedAt"
       ]
+    },
+    "MatchStream": {
+      "title": "MatchStream",
+      "description": "Per-match live screen-share status and preview thumbnail managed solely by the authenticated admin.",
+      "type": "object",
+      "properties": {
+        "matchKey": {
+          "type": "string",
+          "description": "Match identifier such as r12-0 or final-0.",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9]+-[0-9]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Unique broadcast session identifier.",
+          "maxLength": 128
+        },
+        "isLive": {
+          "type": "boolean",
+          "description": "Whether the admin is currently sharing their screen for this match."
+        },
+        "previewImage": {
+          "type": "string",
+          "description": "Bounded JPEG/WebP base64 preview image URL captured from the shared screen.",
+          "maxLength": 150000
+        },
+        "qualityLabel": {
+          "type": "string",
+          "description": "Selected stream quality preset label.",
+          "enum": ["1080p 60fps", "720p 60fps", "720p 30fps"],
+          "maxLength": 24
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Admin UID hosting this stream.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the current live share started."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest stream update."
+        }
+      },
+      "required": [
+        "matchKey",
+        "sessionId",
+        "isLive",
+        "previewImage",
+        "qualityLabel",
+        "hostUid",
+        "startedAt",
+        "updatedAt"
+      ]
+    },
+    "StreamPeerSignal": {
+      "title": "StreamPeerSignal",
+      "description": "WebRTC offer/answer and ICE candidate signaling channel between admin host and an individual match viewer.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Matches parent MatchStream.sessionId.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "offered", "connected"],
+          "description": "Signaling handshake stage."
+        },
+        "offerSdp": {
+          "type": "string",
+          "description": "Serialized WebRTC offer SDP written by the admin host.",
+          "maxLength": 24000
+        },
+        "answerSdp": {
+          "type": "string",
+          "description": "Serialized WebRTC answer SDP written by the viewer.",
+          "maxLength": 24000
+        },
+        "hostCandidates": {
+          "type": "array",
+          "description": "ICE candidate strings from the admin host."
+        },
+        "viewerCandidates": {
+          "type": "array",
+          "description": "ICE candidate strings from the viewer."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last signaling update."
+        }
+      },
+      "required": [
+        "sessionId",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "hostCandidates",
+        "viewerCandidates",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -172,6 +283,18 @@
         "$ref": "#/entities/AdminLock"
       },
       "description": "Publicly readable non-PII admin lock marker (document ID: adminLock), writable once on initial setup."
+    },
+    "/matchStreams/{matchKey}": {
+      "schema": {
+        "$ref": "#/entities/MatchStream"
+      },
+      "description": "Publicly readable live screen-share status and preview frame per tournament match (writable only by admins)."
+    },
+    "/matchStreams/{matchKey}/peers/{viewerId}": {
+      "schema": {
+        "$ref": "#/entities/StreamPeerSignal"
+      },
+      "description": "WebRTC signaling channel between the live admin host and an individual match viewer."
     }
   }
 }

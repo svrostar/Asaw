@@ -9,6 +9,7 @@ import {
 interface OpeningScreenProps {
   data: BracketData;
   isAdmin: boolean;
+  liveCount?: number;
   onEnterBracket: () => void;
   onOpenAdminLogin: () => void;
 }
@@ -16,6 +17,7 @@ interface OpeningScreenProps {
 export function OpeningScreen({
   data,
   isAdmin,
+  liveCount = 0,
   onEnterBracket,
   onOpenAdminLogin,
 }: OpeningScreenProps) {
@@ -94,6 +96,12 @@ export function OpeningScreen({
           <span className={championTeam ? 'text-amber-300 font-bold' : ''}>
             {championTeam ? `Juara 1: ${championTeam.name}` : 'Juara: Menunggu Final'}
           </span>
+          {liveCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-rose-300 font-bold">{liveCount} Match Sedang Live</span>
+            </>
+          )}
         </div>
 
         {/* Primary CTA */}
