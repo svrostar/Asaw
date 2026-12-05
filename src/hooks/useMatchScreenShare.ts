@@ -42,6 +42,8 @@ interface HostSession {
     {
       pc: RTCPeerConnection;
       remoteSet: boolean;
+      remoteApplied: boolean;
+      latestViewerCandidates: string[];
       addedViewerCandidates: Set<string>;
       hostCandidates: string[];
     }
@@ -66,16 +68,23 @@ interface UseMatchScreenShareOptions {
 
 function captureVideoFrameAsDataUrl(video: HTMLVideoElement): string {
   if (!video.videoWidth || !video.videoHeight) return '';
-  const targetW = 480;
-  const targetH = Math.max(160, Math.round((video.videoHeight / video.videoWidth) * targetW));
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-  ctx.drawImage(video, 0, 0, targetW, targetH);
-  const url = canvas.toDataURL('image/jpeg', 0.68);
-  return sanitizePreviewImage(url);
+  const attempts: Array<{ width: number; quality: number }> = [
+    { width: 640, quality: 0.72 },
+    { width: 480, quality: 0.62 },
+  ];
+  for (const attempt of attempts) {
+    const targetW = attempt.width;
+    const targetH = Math.max(160, Math.round((video.videoHeight / video.videoWidth) * targetW));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.drawImage(video, 0, 0, targetW, targetH);
+    const clean = sanitizePreviewImage(canvas.toDataURL('image/jpeg', attempt.quality));
+    if (clean) return clean;
+  }
+  return '';
 }
 
 async function applyDiscordVideoEncoding(
@@ -236,14 +245,32 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
       const peerDocRef = doc(db, MATCH_STREAMS_COLLECTION, matchKey, 'peers', viewerId);
       const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
       const viewerCandidates: string[] = [];
+      let latestHostCandidates: string[] = [];
       const addedHostCandidates = new Set<string>();
       const incomingStream = new MediaStream();
       let remoteSet = false;
+      let remoteApplied = false;
       let disposed = false;
       let iceFlushTimer: number | null = null;
       let unsubPeer = () => {};
 
       setViewerConnStatus((prev) => ({ ...prev, [matchKey]: 'connecting' }));
+
+      const drainHostCandidates = async () => {
+        if (!remoteApplied || disposed) return;
+        for (const rawCand of latestHostCandidates) {
+          if (!addedHostCandidates.has(rawCand)) {
+            addedHostCandidates.add(rawCand);
+            try {
+              await pc.addIceCandidate(
+                new RTCIceCandidate(JSON.parse(rawCand) as RTCIceCandidateInit)
+              );
+            } catch {
+              // ignore malformed ICE
+            }
+          }
+        }
+      };
 
       pc.ontrack = (evt) => {
         if (disposed) return;
@@ -256,28 +283,49 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
           incomingStream.addTrack(evt.track);
         }
         setRemoteStreams((prev) => ({ ...prev, [matchKey]: incomingStream }));
-        setViewerConnStatus((prev) => ({ ...prev, [matchKey]: 'connected' }));
+        if (
+          pc.connectionState === 'connected' ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed'
+        ) {
+          setViewerConnStatus((prev) => ({ ...prev, [matchKey]: 'connected' }));
+        }
       };
 
-      pc.onconnectionstatechange = () => {
+      const syncConnectionHealth = () => {
         if (disposed) return;
-        if (pc.connectionState === 'connected') {
+        if (
+          pc.connectionState === 'connected' ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed'
+        ) {
           setViewerConnStatus((prev) => ({ ...prev, [matchKey]: 'connected' }));
-        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        } else if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+          setRemoteStreams((prev) => {
+            if (!(matchKey in prev)) return prev;
+            const next = { ...prev };
+            delete next[matchKey];
+            return next;
+          });
+          setViewerConnStatus((prev) => ({ ...prev, [matchKey]: 'preview' }));
+        } else if (pc.connectionState === 'disconnected') {
           setViewerConnStatus((prev) => ({ ...prev, [matchKey]: 'preview' }));
         }
       };
+
+      pc.onconnectionstatechange = syncConnectionHealth;
+      pc.oniceconnectionstatechange = syncConnectionHealth;
 
       const flushViewerCandidates = () => {
         if (iceFlushTimer !== null) return;
         iceFlushTimer = window.setTimeout(() => {
           iceFlushTimer = null;
-          if (disposed || !remoteSet) return;
+          if (disposed || !remoteApplied) return;
           void updateDoc(peerDocRef, {
             viewerCandidates: viewerCandidates.slice(0, MAX_ICE_CANDIDATES),
             updatedAt: serverTimestamp(),
           }).catch(() => {});
-        }, 250);
+        }, 200);
       };
 
       pc.onicecandidate = (evt) => {
@@ -337,6 +385,8 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
             };
             if (peerData.sessionId !== sessionId) return;
 
+            latestHostCandidates = sanitizeIceCandidates(peerData.hostCandidates);
+
             if (peerData.offerSdp && !remoteSet) {
               remoteSet = true;
               void (async () => {
@@ -345,44 +395,22 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
                   await pc.setRemoteDescription(new RTCSessionDescription(parsedOffer));
                   const answer = await pc.createAnswer();
                   await pc.setLocalDescription(answer);
+                  remoteApplied = true;
                   await updateDoc(peerDocRef, {
                     answerSdp: JSON.stringify(pc.localDescription),
                     viewerCandidates: viewerCandidates.slice(0, MAX_ICE_CANDIDATES),
                     status: 'connected',
                     updatedAt: serverTimestamp(),
                   });
-
-                  for (const rawCand of sanitizeIceCandidates(peerData.hostCandidates)) {
-                    if (!addedHostCandidates.has(rawCand)) {
-                      addedHostCandidates.add(rawCand);
-                      try {
-                        await pc.addIceCandidate(
-                          new RTCIceCandidate(JSON.parse(rawCand) as RTCIceCandidateInit)
-                        );
-                      } catch {
-                        // ignore malformed ICE
-                      }
-                    }
-                  }
+                  await drainHostCandidates();
                 } catch {
                   if (!disposed) {
                     setViewerConnStatus((prev) => ({ ...prev, [matchKey]: 'preview' }));
                   }
                 }
               })();
-            } else if (remoteSet) {
-              for (const rawCand of sanitizeIceCandidates(peerData.hostCandidates)) {
-                if (!addedHostCandidates.has(rawCand)) {
-                  addedHostCandidates.add(rawCand);
-                  try {
-                    void pc.addIceCandidate(
-                      new RTCIceCandidate(JSON.parse(rawCand) as RTCIceCandidateInit)
-                    );
-                  } catch {
-                    // ignore malformed ICE
-                  }
-                }
-              }
+            } else if (remoteApplied) {
+              void drainHostCandidates();
             }
           });
         } catch {
@@ -549,7 +577,7 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
 
       session.previewTimer = window.setInterval(() => {
         void pushPreview();
-      }, 3000);
+      }, 1500);
 
       // Listen for viewers connecting via WebRTC
       const peersCol = collection(db, MATCH_STREAMS_COLLECTION, matchKey, 'peers');
@@ -576,6 +604,8 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
               entry = {
                 pc,
                 remoteSet: false,
+                remoteApplied: false,
+                latestViewerCandidates: [],
                 addedViewerCandidates: new Set(),
                 hostCandidates: [],
               };
@@ -620,9 +650,9 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
 
               void (async () => {
                 try {
-                  await applyDiscordVideoEncoding(pc, session.maxBitrate, session.maxFramerate);
                   const offer = await pc.createOffer();
                   await pc.setLocalDescription(offer);
+                  await applyDiscordVideoEncoding(pc, session.maxBitrate, session.maxFramerate);
                   await updateDoc(peerDocRef, {
                     offerSdp: JSON.stringify(pc.localDescription),
                     hostCandidates: entry.hostCandidates.slice(0, MAX_ICE_CANDIDATES),
@@ -636,43 +666,43 @@ export function useMatchScreenShare({ isAdmin, user, onToast }: UseMatchScreenSh
               })();
             }
 
-            if (entry && peerData.answerSdp && !entry.remoteSet) {
-              entry.remoteSet = true;
-              try {
-                const parsedAnswer = JSON.parse(peerData.answerSdp) as RTCSessionDescriptionInit;
-                void entry.pc
-                  .setRemoteDescription(new RTCSessionDescription(parsedAnswer))
-                  .then(() => applyDiscordVideoEncoding(entry!.pc, session.maxBitrate, session.maxFramerate))
-                  .then(() => {
-                    const candidates = sanitizeIceCandidates(peerData.viewerCandidates);
-                    for (const rawCand of candidates) {
-                      if (!entry!.addedViewerCandidates.has(rawCand)) {
-                        entry!.addedViewerCandidates.add(rawCand);
-                        try {
-                          const parsedCand = JSON.parse(rawCand) as RTCIceCandidateInit;
-                          void entry!.pc.addIceCandidate(new RTCIceCandidate(parsedCand));
-                        } catch {
-                          // ignore malformed ICE
-                        }
-                      }
+            if (entry) {
+              entry.latestViewerCandidates = sanitizeIceCandidates(peerData.viewerCandidates);
+
+              const drainViewerCandidates = async () => {
+                if (!entry || !entry.remoteApplied) return;
+                for (const rawCand of entry.latestViewerCandidates) {
+                  if (!entry.addedViewerCandidates.has(rawCand)) {
+                    entry.addedViewerCandidates.add(rawCand);
+                    try {
+                      const parsedCand = JSON.parse(rawCand) as RTCIceCandidateInit;
+                      await entry.pc.addIceCandidate(new RTCIceCandidate(parsedCand));
+                    } catch {
+                      // ignore malformed ICE
                     }
-                  })
-                  .catch(() => {});
-              } catch {
-                // ignore malformed answer SDP
-              }
-            } else if (entry && entry.remoteSet) {
-              const candidates = sanitizeIceCandidates(peerData.viewerCandidates);
-              for (const rawCand of candidates) {
-                if (!entry.addedViewerCandidates.has(rawCand)) {
-                  entry.addedViewerCandidates.add(rawCand);
-                  try {
-                    const parsedCand = JSON.parse(rawCand) as RTCIceCandidateInit;
-                    void entry.pc.addIceCandidate(new RTCIceCandidate(parsedCand));
-                  } catch {
-                    // ignore malformed ICE
                   }
                 }
+              };
+
+              if (peerData.answerSdp && !entry.remoteSet) {
+                entry.remoteSet = true;
+                try {
+                  const parsedAnswer = JSON.parse(peerData.answerSdp) as RTCSessionDescriptionInit;
+                  void entry.pc
+                    .setRemoteDescription(new RTCSessionDescription(parsedAnswer))
+                    .then(() => {
+                      if (entry) entry.remoteApplied = true;
+                    })
+                    .then(() =>
+                      applyDiscordVideoEncoding(entry!.pc, session.maxBitrate, session.maxFramerate)
+                    )
+                    .then(() => drainViewerCandidates())
+                    .catch(() => {});
+                } catch {
+                  // ignore malformed answer SDP
+                }
+              } else if (entry.remoteApplied) {
+                void drainViewerCandidates();
               }
             }
           }

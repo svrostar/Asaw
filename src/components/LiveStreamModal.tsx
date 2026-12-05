@@ -79,6 +79,7 @@ export function LiveStreamModal({
   const [shareAudio, setShareAudio] = useState(true);
   const [starting, setStarting] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
 
   const isLocalHost = Boolean(localStream);
   const activeVideoStream = localStream || remoteStream;
@@ -92,12 +93,16 @@ export function LiveStreamModal({
     setStarting(false);
   }, [matchKey, open]);
 
-  // Bind active MediaStream to <video>
+  // Bind active MediaStream to <video> and detect real decoded frames
   useEffect(() => {
+    setVideoReady(false);
     const el = videoRef.current;
     if (!el) return;
     if (activeVideoStream) {
       el.srcObject = activeVideoStream;
+      if (el.readyState >= 2 && el.videoWidth > 0) {
+        setVideoReady(true);
+      }
       void el.play().catch(() => {});
     } else {
       el.srcObject = null;
@@ -144,7 +149,7 @@ export function LiveStreamModal({
     }
   };
 
-  const showLiveStage = Boolean(activeVideoStream || (streamState.isLive && !isAdmin));
+  const showLiveStage = Boolean(activeVideoStream || streamState.isLive);
 
   return (
     <div
@@ -158,10 +163,10 @@ export function LiveStreamModal({
     >
       <div
         ref={containerRef}
-        className="w-full max-w-4xl rounded-[20px] border border-white/15 bg-[#120f28] text-[#ecebff] shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-4xl rounded-[20px] border border-white/15 bg-[#120f28] text-[#ecebff] shadow-2xl overflow-hidden flex flex-col fullscreen:max-w-none fullscreen:w-screen fullscreen:h-screen fullscreen:rounded-none fullscreen:border-0"
       >
         {/* Discord-Style Top Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#191538]">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#191538]">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span
               className={`inline-flex items-center gap-1.5 text-[11px] font-extrabold px-2.5 py-1 rounded-full ${
@@ -261,24 +266,22 @@ export function LiveStreamModal({
         </div>
 
         {/* Main Viewport / Discord Go Live Studio */}
-        <div className="relative min-h-[320px] sm:aspect-video w-full bg-[#07060f] flex items-center justify-center overflow-y-auto p-4 sm:p-0">
+        <div
+          className={`relative flex-1 min-h-[320px] sm:aspect-video fullscreen:aspect-auto w-full bg-[#07060f] flex items-center justify-center overflow-hidden ${
+            showLiveStage ? 'p-0' : 'overflow-y-auto p-4 sm:p-0'
+          }`}
+        >
           {showLiveStage ? (
             <>
-              {activeVideoStream ? (
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted={isLocalHost || muted}
-                  className="w-full h-full object-contain bg-black"
-                />
-              ) : streamState.previewImage ? (
+              {!videoReady && streamState.previewImage && (
                 <img
                   src={streamState.previewImage}
                   alt={`Preview live ${title}`}
                   className="w-full h-full object-contain bg-black"
                 />
-              ) : (
+              )}
+
+              {!videoReady && !streamState.previewImage && (
                 <div className="flex flex-col items-center gap-2 text-center px-6">
                   <Wifi className="w-8 h-8 text-indigo-300 animate-pulse" aria-hidden="true" />
                   <p className="text-sm font-semibold text-[#ecebff] m-0">
@@ -290,19 +293,52 @@ export function LiveStreamModal({
                 </div>
               )}
 
+              {activeVideoStream && (
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted={isLocalHost || muted}
+                  onLoadedMetadata={(e) => {
+                    if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+                  }}
+                  onLoadedData={(e) => {
+                    if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+                  }}
+                  onCanPlay={(e) => {
+                    if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+                  }}
+                  onPlaying={(e) => {
+                    if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+                  }}
+                  onResize={(e) => {
+                    if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+                  }}
+                  className={`w-full h-full object-contain bg-black transition-opacity duration-150 ${
+                    videoReady
+                      ? 'relative opacity-100'
+                      : 'absolute inset-0 opacity-0 pointer-events-none'
+                  }`}
+                />
+              )}
+
               {/* Subtle status footer inside live theater */}
-              <div className="absolute bottom-3 left-3 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/75 border border-white/15 text-[11px] text-[#ecebff]">
+              <div className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/75 border border-white/15 text-[11px] text-[#ecebff]">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    connStatus === 'connected' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                    videoReady && connStatus === 'connected'
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400 animate-pulse'
                   }`}
                 />
                 <span>
                   {isLocalHost
                     ? `Siaran Aktif (${activeQualityLabel}) · ${viewerCount} penonton`
-                    : connStatus === 'connected'
+                    : videoReady && connStatus === 'connected'
                     ? `Siaran Langsung Tersambung (${activeQualityLabel})`
-                    : `Menampilkan preview · Menghubungkan stream ${activeQualityLabel}…`}
+                    : streamState.previewImage
+                    ? `Menampilkan preview langsung (${activeQualityLabel})…`
+                    : `Menghubungkan siaran ${activeQualityLabel}…`}
                 </span>
               </div>
             </>

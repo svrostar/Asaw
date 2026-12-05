@@ -51,6 +51,9 @@ function LivePreviewTile({
     if (!el) return;
     if (activeStream) {
       el.srcObject = activeStream;
+      if (el.readyState >= 2 && el.videoWidth > 0) {
+        setVideoReady(true);
+      }
       void el.play().catch(() => {});
     } else {
       el.srcObject = null;
@@ -79,10 +82,23 @@ function LivePreviewTile({
             autoPlay
             muted
             playsInline
-            onLoadedData={() => setVideoReady(true)}
-            onPlaying={() => setVideoReady(true)}
+            onLoadedMetadata={(e) => {
+              if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+            }}
+            onLoadedData={(e) => {
+              if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+            }}
+            onCanPlay={(e) => {
+              if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+            }}
+            onPlaying={(e) => {
+              if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+            }}
+            onResize={(e) => {
+              if (e.currentTarget.videoWidth > 0) setVideoReady(true);
+            }}
             className={`w-full h-full object-cover transition-opacity duration-200 group-hover:scale-[1.02] ${
-              videoReady ? 'opacity-100' : 'opacity-0'
+              videoReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           />
         ) : (
